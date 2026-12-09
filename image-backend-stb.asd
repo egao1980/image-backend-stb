@@ -1,7 +1,7 @@
 (defsystem "image-backend-stb"
   :version "0.3.1"
   :description "image-protocol backend on stb_image / stb_image_write (vendored with Fedora's security patches), plus a native resize fast path on stb_image_resize2"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :defsystem-depends-on ("asdf-native")
   :depends-on ((:version "image-protocol" "0.3.0") (:version "buffer-protocol" "0.1.0") "cffi" "uiop")
