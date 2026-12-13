@@ -48,15 +48,74 @@ those into FLOATING-POINT-OVERFLOW inside the foreign call."
 
 (defun %format-of (comp) (ecase comp (1 :gray) (2 :gray-alpha) (3 :rgb) (4 :rgba)))
 
-(defmacro with-input ((ptr len octets) &body body)
-  `(let ((,len (length ,octets)))
-     (cffi:with-pointer-to-vector-data (,ptr ,octets) ,@body)))
+;;; The native boundary (#7). Through the protocol's facade every argument
+;;; is checked before a backend runs. The generics are exported, though, and
+;;; a direct call can pass an image whose pixel vector does not match its
+;;; size. These checks run before anything is pinned, so stb only ever sees
+;;; buffers at least as long as it will read. Sizes are Lisp integers: no
+;;; product wraps.
+
+(defconstant +native-max-octets+ (expt 2 30)
+  "The most octets one image may hold on its way to stb. stb sizes buffers in
+C int, with extra bytes per row (PNG filters, zlib), so this leaves headroom
+below 2^31.")
+
+(defun %check-octets (octets format backend)
+  "OCTETS, once stb may read them: a simple octet vector of at most
++NATIVE-MAX-OCTETS+. Otherwise IMAGE-CORRUPT or IMAGE-LIMIT-EXCEEDED."
+  (unless (typep octets '(simple-array (unsigned-byte 8) (*)))
+    (error 'img:image-corrupt :format format :backend backend
+                              :cause (format nil "~S, not a simple octet vector" (type-of octets))))
+  (when (> (length octets) +native-max-octets+)
+    (error 'img:image-limit-exceeded :limit :input-bytes :allowed +native-max-octets+
+                                     :actual (length octets) :format format))
+  octets)
+
+(defun %check-pixels (image backend operation &optional format)
+  "→ IMAGE's channel count, once its pixels may go to stb for OPERATION
+(:ENCODE or :RESIZE): an image of at least 1 × 1 whose simple octet vector
+holds exactly width × height × channels octets, at most +NATIVE-MAX-OCTETS+.
+Otherwise IMAGE-INVALID-ARGUMENT (not an image, or an empty one to resize),
+IMAGE-ENCODE-ERROR (an empty one to encode), IMAGE-CORRUPT (the length) or
+IMAGE-LIMIT-EXCEEDED (the size)."
+  (unless (img:image-p image)
+    (error 'img:image-invalid-argument :operation operation :argument 'image :value image
+                                       :reason "not an image"))
+  (let* ((w (img:image-width image)) (h (img:image-height image))
+         (channels (img:channels (img:image-format image)))
+         (pixels (img:image-pixels image))
+         (size (* w h channels)))
+    (unless (typep pixels '(simple-array (unsigned-byte 8) (*)))
+      (error 'img:image-corrupt :format format :backend backend
+                                :cause (format nil "pixels are ~S, not a simple octet vector"
+                                               (type-of pixels))))
+    (unless (= size (length pixels))
+      (error 'img:image-corrupt :format format :backend backend
+                                :cause (format nil "~D pixel octets, expected ~D × ~D × ~D = ~D"
+                                               (length pixels) w h channels size)))
+    (when (or (zerop w) (zerop h))
+      (ecase operation
+        (:encode (error 'img:image-encode-error :format format :backend backend
+                                                :cause (format nil "~D × ~D: stb writes no empty image" w h)))
+        (:resize (error 'img:image-invalid-argument :operation :resize :argument 'image :value image
+                                                    :reason "an empty image cannot be resampled"))))
+    (when (> size +native-max-octets+)
+      (error 'img:image-limit-exceeded :limit :bytes :allowed +native-max-octets+ :actual size
+                                       :format format))
+    channels))
+
+(defmacro with-input ((ptr len octets format backend) &body body)
+  "BODY with OCTETS pinned at PTR, LEN long, after %CHECK-OCTETS."
+  (let ((v (gensym "OCTETS")))
+    `(let* ((,v (%check-octets ,octets ,format ,backend))
+            (,len (length ,v)))
+       (cffi:with-pointer-to-vector-data (,ptr ,v) ,@body))))
 
 (defun %decode-error (format backend)
   (error 'img:image-corrupt :format format :backend backend :cause (%failure-reason)))
 
 (defun %info (format octets backend)
-  (with-input (p n octets)
+  (with-input (p n octets format backend)
     (cffi:with-foreign-objects ((w :int) (h :int) (c :int) (is16 :int))
       (when (zerop (%stbcl-info p n w h c is16))
         (%decode-error format backend))
@@ -87,7 +146,7 @@ those into FLOATING-POINT-OVERFLOW inside the foreign call."
   (multiple-value-bind (w h c is16) (%info format octets b)
     ;; Limits before stb allocates anything.
     (img:check-dimensions w h c :limits limits :format format)
-    (with-input (p n octets)
+    (with-input (p n octets format b)
       (cffi:with-foreign-objects ((pw :int) (ph :int) (pc :int))
         (let ((pixels (%load p n (if is16 1 0) pw ph pc)))
           (when (cffi:null-pointer-p pixels) (%decode-error format b))
@@ -104,7 +163,7 @@ those into FLOATING-POINT-OVERFLOW inside the foreign call."
 (defun %decode-gif (b octets limits)
   (multiple-value-bind (w h) (%info :gif octets b)
     (img:check-dimensions w h 4 :limits limits :format :gif))
-  (with-input (p n octets)
+  (with-input (p n octets :gif b)
     (let ((gif (%gif-open p n)))
       (when (cffi:null-pointer-p gif) (%decode-error :gif b))
       (unwind-protect
@@ -146,7 +205,7 @@ those into FLOATING-POINT-OVERFLOW inside the foreign call."
                (not (eq subsampling (if (<= (or quality 90) 90) :420 :444))))
       (img:ignore-option b format :subsampling))
     (let* ((pixels (img:image-pixels image))
-           (c (img:channels (img:image-format image))))
+           (c (%check-pixels image b :encode format)))
       (cffi:with-pointer-to-vector-data (p pixels)
         (cffi:with-foreign-object (len :size)
           (let ((out (%encode code (img:image-width image) (img:image-height image) c p

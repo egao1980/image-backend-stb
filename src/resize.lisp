@@ -89,6 +89,22 @@
 ;;; S2's decline is the CASE below. S3's call is %RESIZE (backend.lisp, with
 ;;; the rest of the C ABI).
 
+(defun %check-output-size (width height comp)
+  "→ the octet count of a WIDTH × HEIGHT × COMP result, once stb may write
+it (#7): positive integer sides (IMAGE-INVALID-ARGUMENT), within
+*IMAGE-LIMITS* (IMG:CHECK-DIMENSIONS) and +NATIVE-MAX-OCTETS+
+(IMAGE-LIMIT-EXCEEDED). The facade checked all this already (R2); a direct
+call did not."
+  (loop for (name value) in `((width ,width) (height ,height))
+        unless (typep value '(integer 1))
+          do (error 'img:image-invalid-argument :operation :resize :argument name :value value
+                                                :reason "a positive integer"))
+  (img:check-dimensions width height comp)
+  (let ((size (* width height comp)))
+    (when (> size +native-max-octets+)
+      (error 'img:image-limit-exceeded :limit :bytes :allowed +native-max-octets+ :actual size))
+    size))
+
 (defmethod img:backend-resize ((backend stb-backend) image width height
                                &key filter reducing-gap linear)
   "S2–S7: IMAGE resized by stb_image_resize2 for :BILINEAR and :BICUBIC
@@ -97,10 +113,11 @@ without LINEAR; NIL (declined) otherwise."
   (let ((code (and (not linear)
                    (case filter (:bilinear 2) (:bicubic 4))))) ; S3: TRIANGLE, CATMULLROM
     (when code
-      (let* ((format (img:image-format image))
-             (comp (img:channels format))
+      (let* ((comp (%check-pixels image backend :resize)) ; #7: before any pin
+             (format (img:image-format image))
              (pixels (img:image-pixels image))
-             (out (make-array (* width height comp) :element-type '(unsigned-byte 8)))
+             (out (make-array (%check-output-size width height comp)
+                              :element-type '(unsigned-byte 8)))
              (status (cffi:with-pointer-to-vector-data (in pixels) ; S5: pinned, no copy
                        (cffi:with-pointer-to-vector-data (o out)
                          (%resize in (img:image-width image) (img:image-height image) comp
