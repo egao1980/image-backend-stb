@@ -1,5 +1,5 @@
 (defsystem "image-backend-stb"
-  :version "0.3.1"
+  :version "0.3.2"
   :description "image-protocol backend on stb_image / stb_image_write (vendored with Fedora's security patches), plus a native resize fast path on stb_image_resize2"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -22,7 +22,8 @@
   :serial t
   :components ((:file "package")
                (:file "backend-test")
-               (:file "resize-test"))
+               (:file "resize-test")
+               (:file "bounds-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

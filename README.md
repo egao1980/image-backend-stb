@@ -13,6 +13,7 @@
 - **Build flags.** `STBI_NO_STDIO`, only the formats above compiled in (no PIC), and `STBI_MAX_DIMENSIONS` 2¹⁵ as a second line behind the protocol's limits. stb is compiled privately into `libstb-cl` (`STB_IMAGE_STATIC`), so its process-wide flags are ours alone, and no setter is called at decode time.
 - **Locked writes.** PNG writing sets stb's global compression level under a lock.
 - **GIF frame by frame.** GIF goes through `stbi__gif_load_next` one frame at a time, keeping only the two frames disposal needs, and checks the frame and byte budget each step. Plain stb would allocate every frame first.
+- **Checked native boundary** (0.3.2). The exported generics check every Lisp buffer before it is pinned, even on a direct call that skips the protocol's checks: a simple octet vector, pixel length = width × height × channels (no wrapping product), sides of at least 1 and at most 2³⁰ octets per image, resize output within `*image-limits*`. A mismatch signals `image-corrupt` (with a cause), `image-limit-exceeded` or `image-invalid-argument`; a short buffer never reaches C.
 - **No native memory escapes.** Pixels are copied into Lisp and freed in `unwind-protect`. Resize writes straight into a pinned Lisp vector, so no native buffer comes back (stb frees its own scratch memory before returning).
 
 ## Native resize (0.3.0)
