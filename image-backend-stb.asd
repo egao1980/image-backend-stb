@@ -17,7 +17,7 @@
   :properties (:cl-repo (:provides ("image-backend-stb"))))
 
 (defsystem "image-backend-stb/tests"
-  :depends-on ("image-backend-stb" "rove")
+  :depends-on ("image-backend-stb" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
